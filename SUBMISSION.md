@@ -1,39 +1,66 @@
 # Submission
 
-> Replace everything in _italics_. Be concise: bullet points are fine. We read every word.
-
 ## Candidate
-- **Name:** _
-- **Assignment chosen:** _A (Data) / B (Workflow)_
-- **Time spent (honest estimate):** _e.g. 7h_
+- **Name:** _Fill in your name_
+- **Assignment chosen:** A (Data)
+- **Time spent (honest estimate):** _Fill in your estimate_
 
 ## How to run
 ```bash
-# exact commands from a clean clone: setup, run, test
+# 1. Setup environment
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# 2. Generate synthetic data (example)
+python3 assignment-a-data/tools/generate_data.py --seed 42 --scale small --out data
+
+# 3. Ingest drops incrementally and generate reports
+python3 -m solution.cli ingest data/drop_1
+python3 -m solution.cli ingest data/drop_2
+python3 -m solution.cli report --out reports/
+
+# 4. Run tests
+pytest -v solution/tests
 ```
 
 ## Design
-_Your architecture in a few paragraphs, plus a diagram if it helps. For A: your database schema
-and why. For B: your lead state machine (ASCII or Mermaid) and how you guarantee at-most-once
-dialling._
+The pipeline is a two-stage, SQLite-backed CLI (`solution/cli.py`) using Python 3.11+ standard library:
+
+1. **Ingestion (`solution/ingest/leads.py`, `solution/ingest/events.py`):**
+   - **Leads:** Normalizes headers against schema `name`/`aliases`, skips blank rows without counting them, validates fields in schema order (first failure rejects into `lead_rejections`; optional field failures record `NULL` and increment `field_warnings`), and merges duplicates on `(workflow_id, phone_hmac)` with non-null last-write-wins while preserving the first `batch_id`.
+   - **Events:** Appends valid, deduplicated, known-disposition events into an append-only `interaction_ledger` table. Timestamps (`Z`, `+05:30`, or naive) are normalized to IST (`+05:30`).
+   - **Idempotency:** `ingested_files` tracks processed files; `interaction_ledger.event_id` (and `seen_ignored_events`) prevents duplicate event processing across drops.
+2. **PII Protection (`solution/pii.py`):**
+   - `phone` is normalized to `+91XXXXXXXXXX`, hashed with keyed HMAC-SHA256 (`phone_hmac`) for deterministic linking, and masked as `+91******XXXX` (`phone_masked`) for reporting. `customer_name` is validated for presence and never stored in plaintext.
+3. **SQL Reporting (`solution/report/queries.py`, `solution/report/writers.py`):**
+   - All linking (`phone_hmac` direct match + `call_id` join for `disposition.override`), effective disposition resolution (`ROW_NUMBER()` over `disposition.override` then `disposition.set`), bucket classification, and aggregations run in SQLite CTEs, allowing events from `drop_1` to retroactively link when their lead arrives in `drop_2`.
 
 ## Decisions & assumptions
-_Every place where you made a call the spec didn't make for you, and why._
-
 | Decision | Why | Alternative considered |
 |---|---|---|
-| _ | _ | _ |
+| SQLite with WAL mode & batched transactions | Zero external setup, portable, fast bulk `executemany` | PostgreSQL via `docker-compose.yml` |
+| Keyed HMAC-SHA256 for `phone_hmac` + `phone_masked`, discarding `customer_name` | Protects PII at rest while preserving deterministic event-to-lead joins | Symmetric encryption (`Fernet`) on all PII columns |
+| Report-time SQL linking for `interaction_ledger` | Cleanly resolves out-of-order events (`disposition.override` before `call.initiated`, `drop_1` events before `drop_2` leads) | Eager linking during ingestion with a separate quarantine table to replay |
+| `seen_ignored_events` table for unknown dispositions | Ensures re-seeing an unknown-disposition `event_id` counts as `duplicate_events_dropped` rather than double-counting `unknown_disposition_events` | Ignoring without tracking `event_id` |
 
 ## Failure modes considered
-_What can go wrong and how your solution handles it (bad input, re-runs, crashes, timeouts,
-duplicates...). Also list anything you know is **not** handled._
+- **Re-running `ingest` on the same drop:** `ingested_files` skips already-processed files with zero side effects.
+- **Duplicate `event_id` across drops:** Caught via `seen_event_ids` / `PRIMARY KEY (event_id)`.
+- **Out-of-order events & cross-drop orphans:** `interaction_ledger` stores valid events regardless of whether the lead exists yet; SQL CTEs resolve links and `orphan_events` at report time.
+- **Malformed JSONL lines / missing `event_id` / invalid timestamps:** Counted in `malformed_events` and skipped without aborting the file.
+- **Not handled:** Concurrent `ingest` writers from multiple processes at the exact same time (single-writer CLI assumption).
 
 ## Testing
-_What you tested, what you didn't, and why._
+- **Unit tests (`solution/tests/test_parsers.py`, `solution/tests/test_leads.py`):** Phone normalization (6+ formats and invalid cases), date formats (`YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `DD-Mon-YYYY`, `31/02/2026`), decimal currency parsing, header normalization, schema-order rejection vs optional field warnings, duplicate merging, and PII absence in DB.
+- **End-to-end tests (`solution/tests/test_derived_and_e2e.py`):** Effective disposition precedence, bucket logic, retroactive orphan linking across drops, UTC-to-IST boundary conversion, and idempotent re-ingestion.
 
 ## Results
-_For A: timings, and anything surprising in the data. For B: your `/admin/report` summary from
-a full run, ideally one that includes a `kill -9`._
+Verified on `generate_data.py --seed 42 --scale small`:
+- `lead_rows_total`: 2057 (`1892` unique leads, `108` rejected, `57` merged duplicates, `122` field warnings)
+- `events_total`: 8745 (`8` malformed, `237` duplicates dropped, `461` final orphan events, `19` unknown dispositions)
+- Re-ingesting `drop_1` processed `0` files and skipped all `5` files idempotently.
 
 ## If I had another day
-_What you'd do next, in priority order._
+1. Benchmark and tune `--scale large` (~140k leads, ~600k events) and add Postgres support via `psycopg`.
+2. Add a `--verify` / schema-lint command for validating new workflow JSONs before ingestion.
+3. Add structured logging and per-drop ingestion metrics.
