@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from solution.config import FieldSpec, WorkflowSchema
-from solution.db.connection import increment_counters
+from solution.db.connection import file_sha256, increment_counters
 from solution.parsers import (
     normalize_header,
     parse_date,
@@ -86,7 +86,7 @@ def ingest_leads_dir(
             )
 
         for csv_path in sorted(wf_dir.glob("*.csv")):
-            file_key = str(csv_path.resolve())
+            file_key = f"lead:{workflow_id}:{csv_path.name}:{file_sha256(csv_path)}"
             already = conn.execute(
                 "SELECT 1 FROM ingested_files WHERE file_key = ?", (file_key,)
             ).fetchone()
@@ -102,7 +102,7 @@ def ingest_leads_dir(
             merged_count = 0
             warnings_count = 0
 
-            with csv_path.open("r", encoding="utf-8", newline="") as f:
+            with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
                 reader = csv.reader(f)
                 try:
                     headers = next(reader)

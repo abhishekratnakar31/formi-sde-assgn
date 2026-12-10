@@ -60,6 +60,21 @@ latest_set AS (
     )
     WHERE rn = 1
 ),
+initiated_calls AS (
+    SELECT
+        workflow_id,
+        call_id,
+        lead_id,
+        occurred_at_ist,
+        occurred_date_ist,
+        ROW_NUMBER() OVER (
+            PARTITION BY workflow_id, call_id
+            ORDER BY occurred_at_ist ASC, event_id ASC
+        ) AS rn
+    FROM linked_events
+    WHERE lead_id IS NOT NULL
+      AND event_type = 'call.initiated'
+),
 linked_calls AS (
     SELECT
         ci.workflow_id,
@@ -82,13 +97,12 @@ linked_calls AS (
               AND tf.event_type = 'call.telephony_failed'
         ) AS has_telephony_failed,
         COALESCE(lo.disposition_code, ls.disposition_code) AS effective_disposition
-    FROM linked_events ci
+    FROM initiated_calls ci
     LEFT JOIN latest_override lo
       ON lo.workflow_id = ci.workflow_id AND lo.call_id = ci.call_id
     LEFT JOIN latest_set ls
       ON ls.workflow_id = ci.workflow_id AND ls.call_id = ci.call_id
-    WHERE ci.lead_id IS NOT NULL
-      AND ci.event_type = 'call.initiated'
+    WHERE ci.rn = 1
 ),
 enriched_calls AS (
     SELECT

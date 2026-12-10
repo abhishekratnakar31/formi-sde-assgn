@@ -11,7 +11,12 @@ _HEADER_SEP_RE = re.compile(r"[_\s]+")
 _NON_DIGIT_RE = re.compile(r"\D")
 _CURRENCY_PREFIX_RE = re.compile(r"^(?:₹|rs\.?|inr)\s*", re.IGNORECASE)
 
-_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d-%b-%Y")
+_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y")
+_DD_MON_YYYY_RE = re.compile(r"^(\d{1,2})-([A-Za-z]{3})-(\d{4})$")
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 
 
 def normalize_header(header: str) -> str:
@@ -42,6 +47,15 @@ def parse_date(raw: str) -> str | None:
             return dt.strftime("%Y-%m-%d")
         except ValueError:
             continue
+    m = _DD_MON_YYYY_RE.match(s)
+    if m:
+        day, mon_str, year = int(m.group(1)), m.group(2).lower(), int(m.group(3))
+        month = _MONTHS.get(mon_str)
+        if month is not None:
+            try:
+                return datetime(year, month, day).strftime("%Y-%m-%d")
+            except ValueError:
+                return None
     return None
 
 
@@ -60,6 +74,8 @@ def parse_decimal(raw: str) -> str | None:
         return None
     if not val.is_finite() or val < 0:
         return None
+    if val == 0:
+        return "0.00"
     rounded = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return f"{rounded:.2f}"
 

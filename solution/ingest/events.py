@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from solution.config import DispositionSpec
-from solution.db.connection import increment_counters
+from solution.db.connection import file_sha256, increment_counters
 from solution.parsers import parse_phone, parse_timestamp_ist
 from solution.pii import hash_phone
 
@@ -35,7 +35,7 @@ def ingest_events_dir(
     )
 
     for jsonl_path in sorted(events_root.glob("*.jsonl")):
-        file_key = str(jsonl_path.resolve())
+        file_key = f"event:{jsonl_path.name}:{file_sha256(jsonl_path)}"
         already = conn.execute(
             "SELECT 1 FROM ingested_files WHERE file_key = ?", (file_key,)
         ).fetchone()
@@ -50,7 +50,7 @@ def ingest_events_dir(
         dup_count = 0
         unknown_disp_count = 0
 
-        with jsonl_path.open("r", encoding="utf-8") as f:
+        with jsonl_path.open("r", encoding="utf-8-sig") as f:
             for line in f:
                 stripped = line.strip()
                 if not stripped:

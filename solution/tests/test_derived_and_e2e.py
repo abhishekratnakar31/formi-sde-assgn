@@ -120,3 +120,37 @@ def test_effective_disposition_buckets_and_retroactive_orphans(tmp_path: Path):
 
     conn.close()
 
+
+def test_duplicate_call_initiated_different_event_ids(tmp_path: Path):
+    schemas = load_schemas()
+    dispositions = load_dispositions()
+    conn = get_connection(tmp_path / "dup_call.db")
+    init_db(conn, dispositions)
+    secret = b"test-secret"
+
+    wf = tmp_path / "drop_1" / "leads" / "motor_renewal"
+    wf.mkdir(parents=True)
+    (wf / "batch_001.csv").write_text(
+        "customer_name,phone,policy_number\nEve,9876543222,MOT/100\n",
+        encoding="utf-8",
+    )
+    ev_dir = tmp_path / "drop_1" / "events"
+    ev_dir.mkdir(parents=True)
+    (ev_dir / "events_0001.jsonl").write_text(
+        "\n".join([
+            json.dumps({"event_id": "ei_1", "event_type": "call.initiated", "workflow_id": "motor_renewal",
+                        "call_id": "call_dup", "occurred_at": "2026-10-05T10:00:00+05:30", "phone": "9876543222", "payload": {}}),
+            json.dumps({"event_id": "ei_2", "event_type": "call.initiated", "workflow_id": "motor_renewal",
+                        "call_id": "call_dup", "occurred_at": "2026-10-05T10:00:01+05:30", "phone": "9876543222", "payload": {}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    ingest_leads_dir(conn, tmp_path / "drop_1", schemas, secret)
+    ingest_events_dir(conn, tmp_path / "drop_1", dispositions, secret)
+    rep = tmp_path / "rep"
+    generate_reports(conn, rep)
+    rows = _read_csv(rep / "lead_report.csv")
+    assert len(rows) == 1
+    assert rows[0]["total_calls"] == "1"
+    conn.close()
+

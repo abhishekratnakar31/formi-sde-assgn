@@ -45,6 +45,7 @@ def test_parse_date_formats_and_invalid():
     assert parse_date("01-12-2026") == "2026-12-01"
     assert parse_date("01-Dec-2026") == "2026-12-01"
     assert parse_date("01-dec-2026") == "2026-12-01"
+    assert parse_date("31-Feb-2026") is None
     assert parse_date("31/02/2026") is None
     assert parse_date("2026-13-01") is None
     assert parse_date("soon") is None
@@ -58,6 +59,7 @@ def test_parse_decimal_currency():
     assert parse_decimal("rs 4000") == "4000.00"
     assert parse_decimal("INR 1,234.1") == "1234.10"
     assert parse_decimal("0") == "0.00"
+    assert parse_decimal("-0") == "0.00"
     assert parse_decimal("-10") is None
     assert parse_decimal("N/A") is None
 

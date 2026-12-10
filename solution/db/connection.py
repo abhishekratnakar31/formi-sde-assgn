@@ -1,6 +1,7 @@
 """SQLite connection, schema initialization, and counter helpers."""
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from pathlib import Path
 
@@ -36,6 +37,15 @@ def init_db(conn: sqlite3.Connection, dispositions: dict[tuple[str, str], Dispos
                 for d in dispositions.values()
             ],
         )
+
+
+def file_sha256(path: Path) -> str:
+    """Return the SHA-256 hex digest of a file for content-based idempotency."""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def increment_counters(conn: sqlite3.Connection, deltas: dict[str, int]) -> None:

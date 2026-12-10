@@ -1,6 +1,6 @@
 # Assignment A Solution: Interaction Ledger & Reporting Pipeline
 
-A SQLite-backed CLI pipeline (`solution/cli.py`) for ingesting messy lead CSVs and JSONL call events, protecting PII at rest, and producing the five required reports.
+A SQLite-backed CLI pipeline (`solution/cli.py`) for ingesting messy lead CSVs and JSONL call events, protecting PII at rest, and producing the five required reports. Supports UTF-8 BOM inputs, locale-independent date parsing, content-hash file idempotency, and SQL-based retroactive orphan linking.
 
 ## Structure
 - `cli.py`: CLI entrypoint (`ingest` and `report` subcommands)

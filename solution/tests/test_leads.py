@@ -80,3 +80,28 @@ def test_lead_rejection_warnings_and_merge(tmp_path: Path):
 
     conn.close()
 
+
+def test_utf8_bom_and_content_hash_idempotency(tmp_path: Path):
+    schemas = load_schemas()
+    dispositions = load_dispositions()
+    conn = get_connection(tmp_path / "bom.db")
+    init_db(conn, dispositions)
+    secret = b"test-secret"
+
+    csv_content = "customer_name,phone,policy_number\nDan,9876543219,MOT/9\n"
+    wf1 = tmp_path / "drop_1" / "leads" / "motor_renewal"
+    wf1.mkdir(parents=True)
+    (wf1 / "batch_001.csv").write_text("\ufeff" + csv_content, encoding="utf-8")
+
+    # Identical file copied to another drop path should be skipped via content hash
+    wf2 = tmp_path / "drop_copy" / "leads" / "motor_renewal"
+    wf2.mkdir(parents=True)
+    (wf2 / "batch_001.csv").write_text("\ufeff" + csv_content, encoding="utf-8")
+
+    s1 = ingest_leads_dir(conn, tmp_path / "drop_1", schemas, secret)
+    s2 = ingest_leads_dir(conn, tmp_path / "drop_copy", schemas, secret)
+    assert s1["leads_inserted"] == 1
+    assert s2["files_skipped"] == 1
+    assert s2["files_processed"] == 0
+    conn.close()
+

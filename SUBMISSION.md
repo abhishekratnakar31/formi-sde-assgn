@@ -29,7 +29,7 @@ The pipeline is a two-stage, SQLite-backed CLI (`solution/cli.py`) using Python 
 1. **Ingestion (`solution/ingest/leads.py`, `solution/ingest/events.py`):**
    - **Leads:** Normalizes headers against schema `name`/`aliases`, skips blank rows without counting them, validates fields in schema order (first failure rejects into `lead_rejections`; optional field failures record `NULL` and increment `field_warnings`), and merges duplicates on `(workflow_id, phone_hmac)` with non-null last-write-wins while preserving the first `batch_id`.
    - **Events:** Appends valid, deduplicated, known-disposition events into an append-only `interaction_ledger` table. Timestamps (`Z`, `+05:30`, or naive) are normalized to IST (`+05:30`).
-   - **Idempotency:** `ingested_files` tracks processed files; `interaction_ledger.event_id` (and `seen_ignored_events`) prevents duplicate event processing across drops.
+   - **Idempotency:** `ingested_files` tracks processed files by content SHA-256 (`file_sha256`); `interaction_ledger.event_id` (and `seen_ignored_events`) prevents duplicate event processing across drops.
 2. **PII Protection (`solution/pii.py`):**
    - `phone` is normalized to `+91XXXXXXXXXX`, hashed with keyed HMAC-SHA256 (`phone_hmac`) for deterministic linking, and masked as `+91******XXXX` (`phone_masked`) for reporting. `customer_name` is validated for presence and never stored in plaintext.
 3. **SQL Reporting (`solution/report/queries.py`, `solution/report/writers.py`):**
@@ -44,15 +44,16 @@ The pipeline is a two-stage, SQLite-backed CLI (`solution/cli.py`) using Python 
 | `seen_ignored_events` table for unknown dispositions | Ensures re-seeing an unknown-disposition `event_id` counts as `duplicate_events_dropped` rather than double-counting `unknown_disposition_events` | Ignoring without tracking `event_id` |
 
 ## Failure modes considered
-- **Re-running `ingest` on the same drop:** `ingested_files` skips already-processed files with zero side effects.
-- **Duplicate `event_id` across drops:** Caught via `seen_event_ids` / `PRIMARY KEY (event_id)`.
+- **Re-running `ingest` on the same drop (or copied files):** `ingested_files` keys files by content SHA-256, skipping already-processed files while still ingesting regenerated files at the same path.
+- **Duplicate `event_id` across drops & duplicate `call.initiated`:** Caught via `seen_event_ids` / `PRIMARY KEY (event_id)`, and `initiated_calls` deduplicates `call.initiated` per `(workflow_id, call_id)`.
+- **Encoding & locale quirks:** CSV/JSONL files open with `utf-8-sig` (UTF-8 BOM safe), `DD-Mon-YYYY` dates use a locale-independent month map, and `-0` decimals normalize to `0.00`.
 - **Out-of-order events & cross-drop orphans:** `interaction_ledger` stores valid events regardless of whether the lead exists yet; SQL CTEs resolve links and `orphan_events` at report time.
 - **Malformed JSONL lines / missing `event_id` / invalid timestamps:** Counted in `malformed_events` and skipped without aborting the file.
 - **Not handled:** Concurrent `ingest` writers from multiple processes at the exact same time (single-writer CLI assumption).
 
 ## Testing
-- **Unit tests (`solution/tests/test_parsers.py`, `solution/tests/test_leads.py`):** Phone normalization (6+ formats and invalid cases), date formats (`YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `DD-Mon-YYYY`, `31/02/2026`), decimal currency parsing, header normalization, schema-order rejection vs optional field warnings, duplicate merging, and PII absence in DB.
-- **End-to-end tests (`solution/tests/test_derived_and_e2e.py`):** Effective disposition precedence, bucket logic, retroactive orphan linking across drops, UTC-to-IST boundary conversion, and idempotent re-ingestion.
+- **Unit tests (`solution/tests/test_parsers.py`, `solution/tests/test_leads.py`):** Phone normalization (6+ formats and invalid cases), date formats (`YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `DD-Mon-YYYY`, `31/02/2026`, `31-Feb-2026`), decimal currency parsing (including `-0`), header normalization, schema-order rejection vs optional field warnings, duplicate merging, UTF-8 BOM & content-hash idempotency, and PII absence in DB.
+- **End-to-end tests (`solution/tests/test_derived_and_e2e.py`):** Effective disposition precedence, bucket logic, retroactive orphan linking across drops, duplicate `call.initiated` deduplication, UTC-to-IST boundary conversion, and idempotent re-ingestion (11 tests total, all passing).
 
 ## Results
 Verified on `generate_data.py --seed 42 --scale small`:
