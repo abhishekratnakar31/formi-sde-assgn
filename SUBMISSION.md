@@ -3,7 +3,7 @@
 ## Candidate
 - **Name:** Abhishek Ratnakar
 - **Assignment chosen:** assignment-a-data
-- **Time spent (honest estimate):** 5 hours
+- **Time spent (honest estimate):** 6 hours
 
 ## How to run
 ```bash
