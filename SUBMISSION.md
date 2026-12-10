@@ -1,9 +1,9 @@
 # Submission
 
 ## Candidate
-- **Name:** _Fill in your name_
-- **Assignment chosen:** A (Data)
-- **Time spent (honest estimate):** _Fill in your estimate_
+- **Name:** Abhishek Ratnakar
+- **Assignment chosen:** assignment-a-data
+- **Time spent (honest estimate):** 5 hours
 
 ## How to run
 ```bash

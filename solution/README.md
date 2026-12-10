@@ -1,1 +1,49 @@
-Put your solution code here. Keep the provided files outside this folder unmodified.
+# Assignment A Solution: Interaction Ledger & Reporting Pipeline
+
+A SQLite-backed CLI pipeline (`solution/cli.py`) for ingesting messy lead CSVs and JSONL call events, protecting PII at rest, and producing the five required reports.
+
+## Structure
+- `cli.py`: CLI entrypoint (`ingest` and `report` subcommands)
+- `config.py`: Loads workflow schemas and `dispositions.csv`
+- `pii.py`: Keyed HMAC-SHA256 hashing (`phone_hmac`) and phone masking (`+91******XXXX`)
+- `parsers.py`: Header normalization and phone, date, decimal, enum, and IST timestamp parsers
+- `db/`: SQLite schema (`schema.sql`) and WAL-mode connection/counter helpers (`connection.py`)
+- `ingest/`: Lead CSV validation/merging (`leads.py`) and event JSONL deduplication/ledger append (`events.py`)
+- `report/`: SQL CTE linking & aggregations (`queries.py`) and CSV/JSON output writers (`writers.py`)
+- `tests/`: Unit and end-to-end tests (`test_parsers.py`, `test_leads.py`, `test_derived_and_e2e.py`)
+
+## Usage
+
+1. Generate synthetic data (`drop_1` and `drop_2`) using seed `42`:
+```bash
+python3 assignment-a-data/tools/generate_data.py --seed 42 --scale small --out data
+```
+
+2. Ingest the first drop (`drop_1`) into the SQLite ledger:
+```bash
+python3 -m solution.cli ingest data/drop_1
+```
+
+3. Ingest the second drop (`drop_2`) incrementally (merges duplicates and resolves earlier orphans):
+```bash
+python3 -m solution.cli ingest data/drop_2
+```
+
+4. Generate the five report files (`batch_summary.csv`, `daily_overview.csv`, `lead_report.csv`, `rejections.csv`, `data_quality.json`) into `reports/`:
+```bash
+python3 -m solution.cli report --out reports/
+```
+
+5. Run the unit and end-to-end test suite:
+```bash
+pytest -v solution/tests
+```
+
+6. Erase all generated data, reports, and the local SQLite database files:
+```bash
+rm -rf data reports solution_ledger.db solution_ledger.db-wal solution_ledger.db-shm
+```
+
+Optional flags/env vars:
+- `--db <path>` or `AU_DB_PATH`: custom SQLite DB path (default: `./solution_ledger.db`)
+- `AU_PII_SECRET`: HMAC key for `phone_hmac`
