@@ -69,6 +69,12 @@ def ingest_events_dir(
                     stats["malformed"] += 1
                     continue
 
+                dt_ist = parse_timestamp_ist(str(obj.get("occurred_at", "")))
+                if dt_ist is None:
+                    malformed_count += 1
+                    stats["malformed"] += 1
+                    continue
+
                 event_id = str(obj["event_id"])
                 if event_id in seen_event_ids:
                     dup_count += 1
@@ -88,16 +94,6 @@ def ingest_events_dir(
                 if event_type in ("disposition.set", "disposition.override"):
                     raw_code = payload.get("disposition_code")
                     disp_code = str(raw_code).strip() if raw_code is not None else ""
-                    if (workflow_id, disp_code) not in dispositions:
-                        unknown_disp_count += 1
-                        ignored_rows.append((event_id,))
-                        continue
-
-                dt_ist = parse_timestamp_ist(str(obj.get("occurred_at", "")))
-                if dt_ist is None:
-                    malformed_count += 1
-                    stats["malformed"] += 1
-                    continue
 
                 raw_phone = obj.get("phone")
                 phone_hmac: str | None = None

@@ -154,3 +154,106 @@ def test_duplicate_call_initiated_different_event_ids(tmp_path: Path):
     assert rows[0]["total_calls"] == "1"
     conn.close()
 
+
+def test_malformed_timestamp_does_not_burn_event_id(tmp_path: Path):
+    schemas = load_schemas()
+    dispositions = load_dispositions()
+    conn = get_connection(tmp_path / "malformed_id.db")
+    init_db(conn, dispositions)
+    secret = b"test-secret"
+
+    wf = tmp_path / "drop_1" / "leads" / "motor_renewal"
+    wf.mkdir(parents=True)
+    (wf / "batch_001.csv").write_text(
+        "customer_name,phone,policy_number\nAna,9876543230,MOT/200\n",
+        encoding="utf-8",
+    )
+    ev_dir = tmp_path / "drop_1" / "events"
+    ev_dir.mkdir(parents=True)
+    (ev_dir / "events_0001.jsonl").write_text(
+        "\n".join([
+            # Malformed occurred_at, same event_id as next valid event
+            json.dumps({"event_id": "evt_reuse", "event_type": "call.initiated", "workflow_id": "motor_renewal",
+                        "call_id": "c_ana", "occurred_at": "not-a-timestamp", "phone": "9876543230", "payload": {}}),
+            json.dumps({"event_id": "evt_reuse", "event_type": "call.initiated", "workflow_id": "motor_renewal",
+                        "call_id": "c_ana", "occurred_at": "2026-10-05T10:00:00+05:30", "phone": "9876543230", "payload": {}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    ingest_leads_dir(conn, tmp_path / "drop_1", schemas, secret)
+    ingest_events_dir(conn, tmp_path / "drop_1", dispositions, secret)
+    rep = tmp_path / "rep"
+    generate_reports(conn, rep)
+    dq = json.loads((rep / "data_quality.json").read_text(encoding="utf-8"))
+    rows = _read_csv(rep / "lead_report.csv")
+    assert dq["malformed_events"] == 1
+    assert dq["duplicate_events_dropped"] == 0
+    assert rows[0]["total_calls"] == "1"
+    conn.close()
+
+
+def test_non_override_invalid_phone_is_orphan_and_precedence(tmp_path: Path):
+    schemas = load_schemas()
+    dispositions = load_dispositions()
+    conn = get_connection(tmp_path / "orphan_prec.db")
+    init_db(conn, dispositions)
+    secret = b"test-secret"
+
+    wf1 = tmp_path / "drop_1" / "leads" / "motor_renewal"
+    wf1.mkdir(parents=True)
+    (wf1 / "batch_001.csv").write_text(
+        "customer_name,phone,policy_number\nBob,9876543231,MOT/201\n",
+        encoding="utf-8",
+    )
+    ev1 = tmp_path / "drop_1" / "events"
+    ev1.mkdir(parents=True)
+    (ev1 / "events_0001.jsonl").write_text(
+        "\n".join([
+            # Valid call.initiated for Bob
+            json.dumps({"event_id": "e1", "event_type": "call.initiated", "workflow_id": "motor_renewal",
+                        "call_id": "c_bob_1", "occurred_at": "2026-10-05T10:00:00+05:30", "phone": "9876543231", "payload": {}}),
+            # call.connected with invalid phone on same call_id -> MUST NOT link via call_id; must be orphan!
+            json.dumps({"event_id": "e2", "event_type": "call.connected", "workflow_id": "motor_renewal",
+                        "call_id": "c_bob_1", "occurred_at": "2026-10-05T10:00:10+05:30", "phone": "bad_phone", "payload": {}}),
+            # disposition.set on Bob's call 1
+            json.dumps({"event_id": "e3", "event_type": "disposition.set", "workflow_id": "motor_renewal",
+                        "call_id": "c_bob_1", "occurred_at": "2026-10-05T10:01:00+05:30", "phone": "9876543231",
+                        "payload": {"disposition_code": "callback_requested"}}),
+            # Bob's call 2 has NO disposition -> current_disposition must remain callback_requested
+            json.dumps({"event_id": "e4", "event_type": "call.initiated", "workflow_id": "motor_renewal",
+                        "call_id": "c_bob_2", "occurred_at": "2026-10-05T12:00:00+05:30", "phone": "9876543231", "payload": {}}),
+            # Orphan event with unknown disposition -> must count as orphan_events first, NOT unknown_disposition_events
+            json.dumps({"event_id": "e5", "event_type": "disposition.set", "workflow_id": "motor_renewal",
+                        "call_id": "c_zoe", "occurred_at": "2026-10-05T13:00:00+05:30", "phone": "9876543232",
+                        "payload": {"disposition_code": "bogus"}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    ingest_leads_dir(conn, tmp_path / "drop_1", schemas, secret)
+    ingest_events_dir(conn, tmp_path / "drop_1", dispositions, secret)
+    rep1 = tmp_path / "rep1"
+    generate_reports(conn, rep1)
+    dq1 = json.loads((rep1 / "data_quality.json").read_text(encoding="utf-8"))
+    rows1 = _read_csv(rep1 / "lead_report.csv")
+    assert dq1["orphan_events"] == 2  # e2 + e5
+    assert dq1["unknown_disposition_events"] == 0  # e5 is orphan first!
+    assert rows1[0]["total_calls"] == "2"
+    assert rows1[0]["connected_calls"] == "0"  # e2 did not link via call_id
+    assert rows1[0]["current_disposition"] == "callback_requested"
+
+    # Now Zoe arrives in drop_2 -> e5 is no longer orphan, so it flips to unknown_disposition_events!
+    wf2 = tmp_path / "drop_2" / "leads" / "motor_renewal"
+    wf2.mkdir(parents=True)
+    (wf2 / "batch_002.csv").write_text(
+        "customer_name,phone,policy_number\nZoe,9876543232,MOT/202\n",
+        encoding="utf-8",
+    )
+    ingest_leads_dir(conn, tmp_path / "drop_2", schemas, secret)
+    rep2 = tmp_path / "rep2"
+    generate_reports(conn, rep2)
+    dq2 = json.loads((rep2 / "data_quality.json").read_text(encoding="utf-8"))
+    assert dq2["orphan_events"] == 1  # only e2
+    assert dq2["unknown_disposition_events"] == 1  # e5 now linked, so counted as unknown disposition
+    conn.close()
+

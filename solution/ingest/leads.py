@@ -175,7 +175,16 @@ def ingest_leads_dir(
                         if not f.pii and not f.reference
                     }
 
+                    defaults = {
+                        f.name: f.default
+                        for f in schema.fields
+                        if not f.pii and not f.reference and f.default is not None
+                    }
+
                     if p_hmac not in existing_leads:
+                        for k, d_val in defaults.items():
+                            if attrs.get(k) is None:
+                                attrs[k] = d_val
                         existing_leads[p_hmac] = (ext_ref, attrs)
                         inserts.append(
                             (workflow_id, p_hmac, p_masked, ext_ref, batch_id, json.dumps(attrs))
@@ -188,6 +197,9 @@ def ingest_leads_dir(
                         for k, v in attrs.items():
                             if v is not None:
                                 merged_attrs[k] = v
+                        for k, d_val in defaults.items():
+                            if merged_attrs.get(k) is None:
+                                merged_attrs[k] = d_val
                         existing_leads[p_hmac] = (new_ref, merged_attrs)
                         updates.append(
                             (new_ref, json.dumps(merged_attrs), workflow_id, p_hmac)

@@ -27,13 +27,13 @@ pytest -v solution/tests
 The pipeline is a two-stage, SQLite-backed CLI (`solution/cli.py`) using Python 3.11+ standard library:
 
 1. **Ingestion (`solution/ingest/leads.py`, `solution/ingest/events.py`):**
-   - **Leads:** Normalizes headers against schema `name`/`aliases`, skips blank rows without counting them, validates fields in schema order (first failure rejects into `lead_rejections`; optional field failures record `NULL` and increment `field_warnings`), and merges duplicates on `(workflow_id, phone_hmac)` with non-null last-write-wins while preserving the first `batch_id`.
-   - **Events:** Appends valid, deduplicated, known-disposition events into an append-only `interaction_ledger` table. Timestamps (`Z`, `+05:30`, or naive) are normalized to IST (`+05:30`).
-   - **Idempotency:** `ingested_files` tracks processed files by content SHA-256 (`file_sha256`); `interaction_ledger.event_id` (and `seen_ignored_events`) prevents duplicate event processing across drops.
+   - **Leads:** Normalizes headers against schema `name`/`aliases`, skips blank rows without counting them, validates fields in schema order (first failure rejects into `lead_rejections`; optional field failures record `NULL` and increment `field_warnings`), merges duplicates on `(workflow_id, phone_hmac)` with non-null last-write-wins while preserving the first `batch_id`, and applies schema defaults (`preferred_language -> en`) to remaining null fields.
+   - **Events:** Validates JSON, `event_id`, and IST timestamp before deduplicating `event_id`, then appends valid events into an append-only `interaction_ledger` table.
+   - **Idempotency:** `ingested_files` tracks processed files by content SHA-256 (`file_sha256`); `interaction_ledger.event_id` prevents duplicate event processing across drops.
 2. **PII Protection (`solution/pii.py`):**
    - `phone` is normalized to `+91XXXXXXXXXX`, hashed with keyed HMAC-SHA256 (`phone_hmac`) for deterministic linking, and masked as `+91******XXXX` (`phone_masked`) for reporting. `customer_name` is validated for presence and never stored in plaintext.
 3. **SQL Reporting (`solution/report/queries.py`, `solution/report/writers.py`):**
-   - All linking (`phone_hmac` direct match + `call_id` join for `disposition.override`), effective disposition resolution (`ROW_NUMBER()` over `disposition.override` then `disposition.set`), bucket classification, and aggregations run in SQLite CTEs, allowing events from `drop_1` to retroactively link when their lead arrives in `drop_2`.
+   - All linking (`phone_hmac` direct match + `call_id` join restricted strictly to `disposition.override`), event classification precedence (`malformed -> duplicate -> orphan -> unknown_disposition`), effective disposition resolution (`ROW_NUMBER()` over `disposition.override` then `disposition.set`), bucket classification, and aggregations run in SQLite CTEs.
 
 ## Decisions & assumptions
 | Decision | Why | Alternative considered |
@@ -53,12 +53,12 @@ The pipeline is a two-stage, SQLite-backed CLI (`solution/cli.py`) using Python 
 
 ## Testing
 - **Unit tests (`solution/tests/test_parsers.py`, `solution/tests/test_leads.py`):** Phone normalization (6+ formats and invalid cases), date formats (`YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY`, `DD-Mon-YYYY`, `31/02/2026`, `31-Feb-2026`), decimal currency parsing (including `-0`), header normalization, schema-order rejection vs optional field warnings, duplicate merging, UTF-8 BOM & content-hash idempotency, and PII absence in DB.
-- **End-to-end tests (`solution/tests/test_derived_and_e2e.py`):** Effective disposition precedence, bucket logic, retroactive orphan linking across drops, duplicate `call.initiated` deduplication, UTC-to-IST boundary conversion, and idempotent re-ingestion (11 tests total, all passing).
+- **End-to-end tests (`solution/tests/test_derived_and_e2e.py`):** Effective disposition precedence, bucket logic, retroactive orphan linking across drops, duplicate `call.initiated` deduplication, malformed timestamp not burning `event_id`, `disposition.override`-only `call_id` fallback, `orphan` vs `unknown_disposition` precedence, UTC-to-IST boundary conversion, and idempotent re-ingestion (13 tests total, all passing).
 
 ## Results
 Verified on `generate_data.py --seed 42 --scale small`:
 - `lead_rows_total`: 2057 (`1892` unique leads, `108` rejected, `57` merged duplicates, `122` field warnings)
-- `events_total`: 8745 (`8` malformed, `237` duplicates dropped, `461` final orphan events, `19` unknown dispositions)
+- `events_total`: 8745 (`8` malformed, `237` duplicates dropped, `462` final orphan events, `18` unknown dispositions)
 - Re-ingesting `drop_1` processed `0` files and skipped all `5` files idempotently.
 
 ## If I had another day

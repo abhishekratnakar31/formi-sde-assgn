@@ -78,6 +78,10 @@ def test_lead_rejection_warnings_and_merge(tmp_path: Path):
     assert "Alice" not in json.dumps(dict(alice))
     assert "9876543210" not in json.dumps(dict(alice))
 
+    # Cara had invalid_lang -> stored null -> default 'en' applied
+    cara = leads[1]
+    assert json.loads(cara["attributes_json"])["preferred_language"] == "en"
+
     conn.close()
 
 

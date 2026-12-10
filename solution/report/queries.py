@@ -22,7 +22,7 @@ linked_events AS (
      AND l.workflow_id = e.workflow_id
      AND l.phone_hmac = e.phone_hmac
     LEFT JOIN call_lead_map clm
-      ON e.phone_hmac IS NULL
+      ON e.event_type = 'disposition.override'
      AND clm.workflow_id = e.workflow_id
      AND clm.call_id = e.call_id
 ),
@@ -30,16 +30,19 @@ latest_override AS (
     SELECT workflow_id, call_id, disposition_code
     FROM (
         SELECT
-            workflow_id,
-            call_id,
-            disposition_code,
+            le.workflow_id,
+            le.call_id,
+            le.disposition_code,
             ROW_NUMBER() OVER (
-                PARTITION BY workflow_id, call_id
-                ORDER BY occurred_at_ist DESC, event_id DESC
+                PARTITION BY le.workflow_id, le.call_id
+                ORDER BY le.occurred_at_ist DESC, le.event_id DESC
             ) AS rn
-        FROM linked_events
-        WHERE lead_id IS NOT NULL
-          AND event_type = 'disposition.override'
+        FROM linked_events le
+        JOIN dispositions d
+          ON d.workflow_id = le.workflow_id
+         AND d.code = le.disposition_code
+        WHERE le.lead_id IS NOT NULL
+          AND le.event_type = 'disposition.override'
     )
     WHERE rn = 1
 ),
@@ -47,16 +50,19 @@ latest_set AS (
     SELECT workflow_id, call_id, disposition_code
     FROM (
         SELECT
-            workflow_id,
-            call_id,
-            disposition_code,
+            le.workflow_id,
+            le.call_id,
+            le.disposition_code,
             ROW_NUMBER() OVER (
-                PARTITION BY workflow_id, call_id
-                ORDER BY occurred_at_ist DESC, event_id DESC
+                PARTITION BY le.workflow_id, le.call_id
+                ORDER BY le.occurred_at_ist DESC, le.event_id DESC
             ) AS rn
-        FROM linked_events
-        WHERE lead_id IS NOT NULL
-          AND event_type = 'disposition.set'
+        FROM linked_events le
+        JOIN dispositions d
+          ON d.workflow_id = le.workflow_id
+         AND d.code = le.disposition_code
+        WHERE le.lead_id IS NOT NULL
+          AND le.event_type = 'disposition.set'
     )
     WHERE rn = 1
 ),
@@ -247,7 +253,7 @@ def fetch_data_quality(conn: sqlite3.Connection) -> dict:
     rejections_by_reason = {r["reason"]: r["cnt"] for r in rej_rows}
     lead_rows_rejected = sum(rejections_by_reason.values())
 
-    orphan_sql = """
+    dq_sql = """
     WITH call_lead_map AS (
         SELECT DISTINCT e.workflow_id, e.call_id, l.id AS lead_id
         FROM interaction_ledger e
@@ -255,20 +261,39 @@ def fetch_data_quality(conn: sqlite3.Connection) -> dict:
           ON l.workflow_id = e.workflow_id
          AND l.phone_hmac = e.phone_hmac
         WHERE e.phone_hmac IS NOT NULL
+    ),
+    linked_events AS (
+        SELECT
+            e.event_type,
+            e.workflow_id,
+            e.disposition_code,
+            COALESCE(l.id, clm.lead_id) AS lead_id
+        FROM interaction_ledger e
+        LEFT JOIN leads l
+          ON e.phone_hmac IS NOT NULL
+         AND l.workflow_id = e.workflow_id
+         AND l.phone_hmac = e.phone_hmac
+        LEFT JOIN call_lead_map clm
+          ON e.event_type = 'disposition.override'
+         AND clm.workflow_id = e.workflow_id
+         AND clm.call_id = e.call_id
     )
-    SELECT COUNT(*) AS cnt
-    FROM interaction_ledger e
-    LEFT JOIN leads l
-      ON e.phone_hmac IS NOT NULL
-     AND l.workflow_id = e.workflow_id
-     AND l.phone_hmac = e.phone_hmac
-    LEFT JOIN call_lead_map clm
-      ON e.phone_hmac IS NULL
-     AND clm.workflow_id = e.workflow_id
-     AND clm.call_id = e.call_id
-    WHERE COALESCE(l.id, clm.lead_id) IS NULL
+    SELECT
+        COALESCE(SUM(CASE WHEN le.lead_id IS NULL THEN 1 ELSE 0 END), 0) AS orphan_events,
+        COALESCE(SUM(
+            CASE
+                WHEN le.lead_id IS NOT NULL
+                 AND le.event_type IN ('disposition.set', 'disposition.override')
+                 AND d.code IS NULL
+                THEN 1 ELSE 0
+            END
+        ), 0) AS unknown_disposition_events
+    FROM linked_events le
+    LEFT JOIN dispositions d
+      ON d.workflow_id = le.workflow_id
+     AND d.code = le.disposition_code
     """
-    orphan_events = conn.execute(orphan_sql).fetchone()["cnt"]
+    dq_row = conn.execute(dq_sql).fetchone()
 
     return {
         "lead_rows_total": counters.get("lead_rows_total", 0),
@@ -279,7 +304,7 @@ def fetch_data_quality(conn: sqlite3.Connection) -> dict:
         "events_total": counters.get("events_total", 0),
         "malformed_events": counters.get("malformed_events", 0),
         "duplicate_events_dropped": counters.get("duplicate_events_dropped", 0),
-        "orphan_events": orphan_events,
-        "unknown_disposition_events": counters.get("unknown_disposition_events", 0),
+        "orphan_events": dq_row["orphan_events"],
+        "unknown_disposition_events": dq_row["unknown_disposition_events"],
     }
 

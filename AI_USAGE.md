@@ -1,7 +1,7 @@
 # AI Usage Disclosure
 
 ## Tools used
-Antigravity AI assistant, Gemini
+Antigravity AI assistant, Gemini, ChatGPT
 
 ## What I used them for
 - Reviewed both assignment specs and mapped out the end-to-end architecture and SQLite schema before writing code.
@@ -18,5 +18,5 @@ Antigravity AI assistant, Gemini
 
 ## How I verified AI-generated code
 - Read through every module in `solution/` to verify schema-order validation, merge precedence, and SQL CTE logic.
-- Ran `pytest -v solution/tests` (9/9 passing).
+- Ran `pytest -v solution/tests` (13/13 passing).
 - Generated synthetic data with `--seed 42 --scale small`, ingested `drop_1` and `drop_2`, re-ingested `drop_1` to confirm idempotency, and inspected all 5 output files.
