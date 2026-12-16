@@ -12,6 +12,7 @@ from solution.report.queries import (
     fetch_data_quality,
     fetch_lead_report,
     fetch_rejections,
+    prepare_report_tables,
 )
 
 
@@ -24,6 +25,7 @@ def _write_csv(path: Path, header: list[str], rows: list[list[object]]) -> None:
 
 def generate_reports(conn: sqlite3.Connection, out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    prepare_report_tables(conn)
 
     # 1. batch_summary.csv
     batch_rows = fetch_batch_summary(conn)

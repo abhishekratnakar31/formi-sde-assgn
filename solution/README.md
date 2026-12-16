@@ -44,6 +44,13 @@ pytest -v solution/tests
 rm -rf data reports solution_ledger.db solution_ledger.db-wal solution_ledger.db-shm
 ```
 
+## Performance (`--scale large`)
+Tested on `--seed 42 --scale large` (143,990 lead rows, 632,602 event lines):
+- `ingest drop_1`: `12.03s`
+- `ingest drop_2`: `22.11s`
+- `report`: `7.02s` (using indexed `TEMP TABLE`s in `queries.py`)
+- **Total:** `41.16s` (well under the 2-minute stretch target)
+
 Optional flags/env vars:
 - `--db <path>` or `AU_DB_PATH`: custom SQLite DB path (default: `./solution_ledger.db`)
 - `AU_PII_SECRET`: HMAC key for `phone_hmac`

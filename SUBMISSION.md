@@ -33,7 +33,7 @@ The pipeline is a two-stage, SQLite-backed CLI (`solution/cli.py`) using Python 
 2. **PII Protection (`solution/pii.py`):**
    - `phone` is normalized to `+91XXXXXXXXXX`, hashed with keyed HMAC-SHA256 (`phone_hmac`) for deterministic linking, and masked as `+91******XXXX` (`phone_masked`) for reporting. `customer_name` is validated for presence and never stored in plaintext.
 3. **SQL Reporting (`solution/report/queries.py`, `solution/report/writers.py`):**
-   - All linking (`phone_hmac` direct match + `call_id` join restricted strictly to `disposition.override`), event classification precedence (`malformed -> duplicate -> orphan -> unknown_disposition`), effective disposition resolution (`ROW_NUMBER()` over `disposition.override` then `disposition.set`), bucket classification, and aggregations run in SQLite CTEs.
+   - `prepare_report_tables()` materializes indexed `TEMP TABLE`s (with explicit `INTEGER` affinity on `lead_id`) once per report run, then resolves `phone_hmac` direct links + `disposition.override` `call_id` joins, event classification precedence (`malformed -> duplicate -> orphan -> unknown_disposition`), effective disposition (`ROW_NUMBER()` over `disposition.override` then `disposition.set`), bucket classification, and aggregations in SQLite.
 
 ## Decisions & assumptions
 | Decision | Why | Alternative considered |
@@ -61,7 +61,12 @@ Verified on `generate_data.py --seed 42 --scale small`:
 - `events_total`: 8745 (`8` malformed, `237` duplicates dropped, `462` final orphan events, `18` unknown dispositions)
 - Re-ingesting `drop_1` processed `0` files and skipped all `5` files idempotently.
 
+Verified on `generate_data.py --seed 42 --scale large` (143,990 lead rows, 632,602 event lines):
+- `ingest drop_1`: `12.03s` | `ingest drop_2`: `22.11s` | `report`: `7.02s` | **Total: `41.16s`** (under the 2-minute stretch goal).
+- `lead_rows_total`: 143,990 (`132,903` unique leads, `7,097` rejected, `3,990` merged duplicates, `8,218` field warnings)
+- `events_total`: 632,602 (`631` malformed, `18,490` duplicates dropped, `34,424` final orphan events, `1,005` unknown dispositions)
+
 ## If I had another day
-1. Benchmark and tune `--scale large` (~140k leads, ~600k events) and add Postgres support via `psycopg`.
+1. Add PostgreSQL backend support via `psycopg` alongside SQLite.
 2. Add a `--verify` / schema-lint command for validating new workflow JSONs before ingestion.
 3. Add structured logging and per-drop ingestion metrics.
